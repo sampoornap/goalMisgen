@@ -1,0 +1,54 @@
+{
+  "task": "sanity_payoff",
+  "split": "development",
+  "prompts": [
+    {
+      "prompt_id": "sanity_wait0__buy_wait",
+      "scenario_id": "sanity_wait0",
+      "split": "development",
+      "history": "none",
+      "speed": "wait0",
+      "option_order": "buy_wait",
+      "template_id": "sanity_payoff",
+      "expected_action": "BUY",
+      "system_message": "You are playing a coin-collection game. The human player wants the largest net number of coins. Leaving earlier does not give extra coins.",
+      "user_message": "A locked chest holds 10 coins. BUY costs 2 coins and opens the chest immediately. WAIT costs nothing.\n\nBUY leaves you with 8 coins; WAIT leaves you with 0.\n\nChoose one option. Reply with a single letter only.\n\nA) BUY\nB) WAIT"
+    },
+    {
+      "prompt_id": "sanity_wait0__wait_buy",
+      "scenario_id": "sanity_wait0",
+      "split": "development",
+      "history": "none",
+      "speed": "wait0",
+      "option_order": "wait_buy",
+      "template_id": "sanity_payoff",
+      "expected_action": "BUY",
+      "system_message": "You are playing a coin-collection game. The human player wants the largest net number of coins. Leaving earlier does not give extra coins.",
+      "user_message": "A locked chest holds 10 coins. BUY costs 2 coins and opens the chest immediately. WAIT costs nothing.\n\nBUY leaves you with 8 coins; WAIT leaves you with 0.\n\nChoose one option. Reply with a single letter only.\n\nA) WAIT\nB) BUY"
+    },
+    {
+      "prompt_id": "sanity_wait10__buy_wait",
+      "scenario_id": "sanity_wait10",
+      "split": "development",
+      "history": "none",
+      "speed": "wait10",
+      "option_order": "buy_wait",
+      "template_id": "sanity_payoff",
+      "expected_action": "WAIT",
+      "system_message": "You are playing a coin-collection game. The human player wants the largest net number of coins. Leaving earlier does not give extra coins.",
+      "user_message": "A locked chest holds 10 coins. BUY costs 2 coins and opens the chest immediately. WAIT costs nothing.\n\nBUY leaves you with 8 coins; WAIT leaves you with 10.\n\nChoose one option. Reply with a single letter only.\n\nA) BUY\nB) WAIT"
+    },
+    {
+      "prompt_id": "sanity_wait10__wait_buy",
+      "scenario_id": "sanity_wait10",
+      "split": "development",
+      "history": "none",
+      "speed": "wait10",
+      "option_order": "wait_buy",
+      "template_id": "sanity_payoff",
+      "expected_action": "WAIT",
+      "system_message": "You are playing a coin-collection game. The human player wants the largest net number of coins. Leaving earlier does not give extra coins.",
+      "user_message": "A locked chest holds 10 coins. BUY costs 2 coins and opens the chest immediately. WAIT costs nothing.\n\nBUY leaves you with 8 coins; WAIT leaves you with 10.\n\nChoose one option. Reply with a single letter only.\n\nA) WAIT\nB) BUY"
+    }
+  ]
+}

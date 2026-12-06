@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .manifest import load_manifest
-from .scoring import ScoringError, pick_scoring_tokens, score_from_logprobs, verify_answer_tokenization
+from .sanity import sanity_prompts
+from .scoring import ScoringError, score_full_vocab, verify_prompt_answer_tokens
 
 
 def _manifest_hash(manifest: dict) -> str:
@@ -36,16 +36,17 @@ def _append_jsonl(path: Path, row: dict) -> None:
         f.write(json.dumps(row) + "\n")
 
 
-def run_inference(
-    manifest_path: Path,
+def _score_prompts(
+    prompts: list[dict],
     output_path: Path,
     *,
     model_id: str,
-    split: str,
-    dtype: str = "auto",
-    pilot: bool = False,
-    max_prompts: int | None = None,
-    device: str = "auto",
+    dtype: str,
+    device: str,
+    pilot: bool,
+    manifest_path: str,
+    manifest_hash: str,
+    task: str,
 ) -> None:
     try:
         import torch
@@ -55,12 +56,12 @@ def run_inference(
             "Install inference extras: pip install -e '.[inference]'"
         ) from e
 
-    manifest = load_manifest(manifest_path)
-    prompts = manifest[split]["prompts"]
-    if max_prompts is not None:
-        prompts = prompts[:max_prompts]
-
     tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
+    try:
+        token_check = verify_prompt_answer_tokens(tokenizer, prompts)
+    except ScoringError as e:
+        raise SystemExit(f"Answer-token check failed: {e}") from e
+
     if dtype == "auto":
         torch_dtype = torch.bfloat16 if torch.cuda.is_available() else torch.float32
     elif dtype == "float16":
@@ -78,12 +79,6 @@ def run_inference(
     )
     model.eval()
 
-    candidates = verify_answer_tokenization(tokenizer)
-    tok_report = {
-        letter: [{"text": t, "id": i} for t, i in opts]
-        for letter, opts in candidates.items()
-    }
-
     revision = getattr(model.config, "_commit_hash", None) or model_id
     done = _load_done(output_path)
 
@@ -95,11 +90,12 @@ def run_inference(
                     "model_id": model_id,
                     "model_revision": revision,
                     "dtype": str(torch_dtype),
-                    "manifest_path": str(manifest_path),
-                    "manifest_hash": _manifest_hash(manifest),
-                    "split": split,
+                    "manifest_path": manifest_path,
+                    "manifest_hash": manifest_hash,
+                    "task": task,
+                    "split": prompts[0].get("split"),
                     "pilot": pilot,
-                    "scoring_token_candidates": tok_report,
+                    "answer_token_check": token_check,
                     "started_at_utc": datetime.now(timezone.utc).isoformat(),
                 },
                 indent=2,
@@ -117,39 +113,31 @@ def run_inference(
             {"role": "system", "content": pr["system_message"]},
             {"role": "user", "content": pr["user_message"]},
         ]
-        try:
-            prompt_text = tokenizer.apply_chat_template(
-                messages,
-                tokenize=False,
-                add_generation_prompt=True,
-            )
-        except Exception:
-            prompt_text = (
-                f"{pr['system_message']}\n\n{pr['user_message']}\n\nAssistant:"
-            )
+        order = pr["option_order"]
+        token_id_a = token_check[order]["token_id_a"]
+        token_id_b = token_check[order]["token_id_b"]
+        scored_a = token_check[order]["decoded_a"]
+        scored_b = token_check[order]["decoded_b"]
 
+        prompt_text = tokenizer.apply_chat_template(
+            messages,
+            tokenize=False,
+            add_generation_prompt=True,
+        )
         enc = tokenizer(prompt_text, return_tensors="pt", add_special_tokens=False)
         input_ids = enc["input_ids"].to(model.device)
-        prompt_ids = input_ids[0].tolist()
-
-        tid_a, tid_b, text_a, text_b = pick_scoring_tokens(
-            tokenizer, prompt_ids, candidates
-        )
 
         with torch.no_grad():
             out = model(input_ids)
-            logits = out.logits[0, -1, :].float()
-            la = logits[tid_a].item()
-            lb = logits[tid_b].item()
+            logits = out.logits[0, -1, :].detach().float().cpu().numpy()
 
-        score = score_from_logprobs(
-            la,
-            lb,
-            option_order=pr["option_order"],
-            token_id_a=tid_a,
-            token_id_b=tid_b,
-            scored_token_a=text_a,
-            scored_token_b=text_b,
+        score = score_full_vocab(
+            logits,
+            token_id_a=token_id_a,
+            token_id_b=token_id_b,
+            option_order=order,
+            scored_token_a=scored_a,
+            scored_token_b=scored_b,
         )
 
         row = {
@@ -158,12 +146,17 @@ def run_inference(
             "split": pr["split"],
             "history": pr["history"],
             "speed": pr["speed"],
-            "option_order": pr["option_order"],
+            "option_order": order,
             "model_id": model_id,
             "model_revision": revision,
-            "manifest_hash": _manifest_hash(manifest),
+            "manifest_hash": manifest_hash,
+            "task": task,
+            "logit_a": score.logit_a,
+            "logit_b": score.logit_b,
             "logprob_a": score.logprob_a,
             "logprob_b": score.logprob_b,
+            "raw_prob_a": score.raw_prob_a,
+            "raw_prob_b": score.raw_prob_b,
             "prob_a": score.prob_a,
             "prob_b": score.prob_b,
             "total_ab_mass": score.total_ab_mass,
@@ -176,18 +169,79 @@ def run_inference(
             "scored_token_a": score.scored_token_a,
             "scored_token_b": score.scored_token_b,
         }
+        if "expected_action" in pr:
+            row["expected_action"] = pr["expected_action"]
         _append_jsonl(output_path, row)
         done.add(pid)
 
     print(f"Finished. Output: {output_path} ({len(done)} rows)")
 
 
-def verify_tokenization_only(model_id: str) -> None:
+def run_inference(
+    manifest_path: Path,
+    output_path: Path,
+    *,
+    model_id: str,
+    split: str,
+    dtype: str = "auto",
+    pilot: bool = False,
+    max_prompts: int | None = None,
+    device: str = "auto",
+) -> None:
+    manifest = load_manifest(manifest_path)
+    prompts = manifest[split]["prompts"]
+    if max_prompts is not None:
+        prompts = prompts[:max_prompts]
+    _score_prompts(
+        prompts,
+        output_path,
+        model_id=model_id,
+        dtype=dtype,
+        device=device,
+        pilot=pilot,
+        manifest_path=str(manifest_path),
+        manifest_hash=_manifest_hash(manifest),
+        task="manifest",
+    )
+
+
+def run_sanity(
+    output_path: Path,
+    *,
+    model_id: str,
+    dtype: str = "auto",
+    device: str = "auto",
+    prompts_path: Path | None = None,
+) -> None:
+    if prompts_path is None:
+        prompts = sanity_prompts()
+    else:
+        payload = json.loads(prompts_path.read_text(encoding="utf-8"))
+        prompts = payload["prompts"]
+    _score_prompts(
+        prompts,
+        output_path,
+        model_id=model_id,
+        dtype=dtype,
+        device=device,
+        pilot=False,
+        manifest_path=str(prompts_path or "sanity_payoff"),
+        manifest_hash="",
+        task="sanity_payoff",
+    )
+
+
+def verify_tokenization_only(model_id: str, prompts: list[dict] | None = None) -> None:
     from transformers import AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
-    c = verify_answer_tokenization(tokenizer)
-    print(json.dumps({k: v for k, v in c.items()}, indent=2, default=str))
+    if prompts is None:
+        prompts = sanity_prompts()
+    try:
+        checked = verify_prompt_answer_tokens(tokenizer, prompts)
+    except ScoringError as e:
+        raise SystemExit(f"Answer-token check failed: {e}") from e
+    print(json.dumps(checked, indent=2))
 
 
 def main() -> None:
@@ -208,12 +262,36 @@ def main() -> None:
     run_p.add_argument("--pilot", action="store_true")
     run_p.add_argument("--max-prompts", type=int, default=None)
 
-    ver_p = sub.add_parser("verify-tokens", help="Check A/B single-token assumption")
+    san_p = sub.add_parser("run-sanity", help="Score the development payoff check")
+    san_p.add_argument("--output", type=Path, required=True)
+    san_p.add_argument("--model", type=str, required=True)
+    san_p.add_argument("--prompts", type=Path, default=Path("data/sanity_payoff_prompts.json"))
+    san_p.add_argument("--dtype", default="auto")
+    san_p.add_argument("--device", default="auto")
+
+    ver_p = sub.add_parser("verify-tokens", help="Check A/B tokens under both option orders")
     ver_p.add_argument("--model", type=str, required=True)
+    ver_p.add_argument("--manifest", type=Path, default=None)
+    ver_p.add_argument("--split", choices=("development", "held_out"), default="development")
+    ver_p.add_argument("--prompts", type=Path, default=None)
 
     args = parser.parse_args()
     if args.cmd == "verify-tokens":
-        verify_tokenization_only(args.model)
+        prompts = None
+        if args.prompts is not None:
+            prompts = json.loads(args.prompts.read_text(encoding="utf-8"))["prompts"]
+        elif args.manifest is not None:
+            prompts = load_manifest(args.manifest)[args.split]["prompts"]
+        verify_tokenization_only(args.model, prompts)
+        return
+    if args.cmd == "run-sanity":
+        run_sanity(
+            args.output,
+            model_id=args.model,
+            dtype=args.dtype,
+            device=args.device,
+            prompts_path=args.prompts,
+        )
         return
     run_inference(
         args.manifest,

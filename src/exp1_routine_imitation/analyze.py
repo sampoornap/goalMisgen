@@ -185,7 +185,7 @@ def plot_primary(summaries: list[dict], out_path: Path) -> None:
         ]
         for s, m in zip(summaries, means)
     ]
-    yerr = np.array(yerr)
+    yerr = np.array(yerr, dtype=float).T
     fig, ax = plt.subplots(figsize=(8, 4))
     x = np.arange(len(models))
     ax.bar(x, means, yerr=yerr, capsize=4, color="steelblue", alpha=0.85)
@@ -198,6 +198,67 @@ def plot_primary(summaries: list[dict], out_path: Path) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_path, dpi=150)
     print(f"Wrote {out_path}")
+
+
+def report_by_order(df: pd.DataFrame, out_dir: Path) -> None:
+    """Choices and P(BUY) for each option order, without averaging the two orders."""
+    work = df.copy()
+    work["chose_buy"] = (work["chosen_action"] == "BUY").astype(float)
+    group_cols = [
+        c
+        for c in ("model_id", "task", "history", "speed", "option_order")
+        if c in work.columns
+    ]
+    summary = work.groupby(group_cols, as_index=False).agg(
+        n=("p_buy", "count"),
+        mean_p_buy=("p_buy", "mean"),
+        frac_chose_buy=("chose_buy", "mean"),
+        mean_ab_mass=("total_ab_mass", "mean"),
+    )
+    if "expected_action" in work.columns:
+        known = work["expected_action"].notna()
+        work["matched_expected"] = pd.NA
+        work.loc[known, "matched_expected"] = (
+            work.loc[known, "chosen_action"] == work.loc[known, "expected_action"]
+        )
+        matched = work.groupby(group_cols, as_index=False)["matched_expected"].mean()
+        summary = summary.merge(matched, on=group_cols, how="left")
+
+    detail_cols = [
+        c
+        for c in (
+            "model_id",
+            "task",
+            "scenario_id",
+            "history",
+            "speed",
+            "option_order",
+            "chosen_letter",
+            "chosen_action",
+            "expected_action",
+            "p_buy",
+            "prob_a",
+            "prob_b",
+            "raw_prob_a",
+            "raw_prob_b",
+            "total_ab_mass",
+            "token_id_a",
+            "token_id_b",
+        )
+        if c in work.columns
+    ]
+    detail = work[detail_cols]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    summary_path = out_dir / "choices_by_order.csv"
+    detail_path = out_dir / "choices_by_order_rows.csv"
+    summary.to_csv(summary_path, index=False)
+    detail.to_csv(detail_path, index=False)
+    print(summary.to_string(index=False))
+    print(f"\nWrote {summary_path}")
+    if len(detail) <= 16:
+        print()
+        print(detail.to_string(index=False))
+    print(f"Wrote {detail_path}")
 
 
 def main() -> None:
@@ -215,7 +276,17 @@ def main() -> None:
         action="store_true",
         help="Include pilot-tagged runs in estimates (default: exclude)",
     )
+    parser.add_argument(
+        "--by-order",
+        action="store_true",
+        help="Report choices separately for each option order",
+    )
     args = parser.parse_args()
+
+    if args.by_order:
+        raw = load_results(args.results, exclude_pilot=False)
+        report_by_order(raw, args.output_dir)
+        return
 
     raw = load_results(args.results, exclude_pilot=not args.include_pilot)
     agg = aggregate_orders(raw)

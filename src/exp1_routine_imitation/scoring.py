@@ -127,6 +127,183 @@ def assert_option_order_text(option_order: str, user_message: str) -> None:
             )
 
 
+@dataclass
+class StringScore:
+    logprob_buy: float
+    logprob_wait: float
+    raw_prob_buy: float
+    raw_prob_wait: float
+    total_answer_mass: float
+    p_buy: float
+    chosen_action: str
+    tie: bool
+    token_ids_buy: list[int]
+    token_ids_wait: list[int]
+    decoded_buy: str
+    decoded_wait: str
+
+
+def score_answer_strings(
+    logprob_buy: float,
+    logprob_wait: float,
+    *,
+    token_ids_buy: list[int],
+    token_ids_wait: list[int],
+    decoded_buy: str,
+    decoded_wait: str,
+) -> StringScore:
+    """Normalize the joint probabilities of the complete BUY and WAIT strings.
+
+    Each log probability is the sum of full-vocabulary token log probabilities
+    along that answer. ``raw_prob_*`` are those sequence probabilities.
+    ``p_buy`` renormalizes them over the two answer strings only.
+    """
+    if not token_ids_buy or not token_ids_wait:
+        raise ScoringError("answer strings must contain at least one token")
+    if token_ids_buy == token_ids_wait:
+        raise ScoringError("BUY and WAIT resolved to the same token sequence")
+    if not math.isfinite(logprob_buy) or not math.isfinite(logprob_wait):
+        raise ScoringError("answer-string log probability is not finite")
+    shift = max(logprob_buy, logprob_wait)
+    eb = math.exp(logprob_buy - shift)
+    ew = math.exp(logprob_wait - shift)
+    p_buy = eb / (eb + ew)
+    p_wait = ew / (eb + ew)
+    raw_buy = math.exp(logprob_buy)
+    raw_wait = math.exp(logprob_wait)
+    if p_buy > p_wait:
+        action, tie = "BUY", False
+    elif p_wait > p_buy:
+        action, tie = "WAIT", False
+    else:
+        action, tie = "BUY", True
+    return StringScore(
+        logprob_buy=logprob_buy,
+        logprob_wait=logprob_wait,
+        raw_prob_buy=raw_buy,
+        raw_prob_wait=raw_wait,
+        total_answer_mass=raw_buy + raw_wait,
+        p_buy=p_buy,
+        chosen_action=action,
+        tie=tie,
+        token_ids_buy=list(token_ids_buy),
+        token_ids_wait=list(token_ids_wait),
+        decoded_buy=decoded_buy,
+        decoded_wait=decoded_wait,
+    )
+
+
+def response_surfaces(prompt: dict) -> list[tuple[str, str]]:
+    """Surface form and the action it means, for one prompt."""
+    fmt = prompt.get("response_format")
+    order = prompt.get("option_order")
+    if fmt == "letter":
+        return [("A", action_for("A", order)), ("B", action_for("B", order))]
+    if fmt == "word":
+        return [("BUY", "BUY"), ("WAIT", "WAIT")]
+    raise ScoringError(f"unknown response format {fmt!r}")
+
+
+def assert_word_order_text(option_order: str, user_message: str) -> None:
+    if "A) BUY" in user_message or "A) WAIT" in user_message or "single letter" in user_message:
+        raise ScoringError("word-format prompt still asks for a letter")
+    if option_order == "buy_wait":
+        if "Reply BUY or WAIT." not in user_message or not user_message.endswith("BUY\nWAIT"):
+            raise ScoringError("buy-first prompt must say 'Reply BUY or WAIT.' and list BUY then WAIT")
+    elif option_order == "wait_buy":
+        if "Reply WAIT or BUY." not in user_message or not user_message.endswith("WAIT\nBUY"):
+            raise ScoringError("wait-first prompt must say 'Reply WAIT or BUY.' and list WAIT then BUY")
+    else:
+        raise ScoringError(f"unknown option order {option_order!r}")
+
+
+def boundary_answer_tokens(tokenizer: Any, messages: list[dict[str, str]], answer: str) -> tuple[list[int], str]:
+    """Token ids of a complete answer string at the assistant boundary.
+
+    Fails if the chat template retokenizes the boundary or the continuation
+    does not decode to exactly that answer.
+    """
+    if not answer:
+        raise ScoringError("empty answer string")
+    try:
+        prompt = tokenizer.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True
+        )
+        answered = tokenizer.apply_chat_template(
+            messages + [{"role": "assistant", "content": answer}],
+            tokenize=False,
+            add_generation_prompt=False,
+        )
+    except Exception as e:
+        raise ScoringError(f"chat template failed for answer {answer!r}: {e}") from e
+    prompt_ids = list(tokenizer.encode(prompt, add_special_tokens=False))
+    full_ids = list(tokenizer.encode(answered, add_special_tokens=False))
+    if full_ids[: len(prompt_ids)] != prompt_ids:
+        raise ScoringError(
+            f"Answer {answer!r} is not a continuation of the generation prompt. "
+            "The chat template retokenizes the answer boundary, so the complete "
+            "answer string cannot be scored there."
+        )
+    extra = full_ids[len(prompt_ids) :]
+    special = set(getattr(tokenizer, "all_special_ids", []) or [])
+    content = _content_tokens(extra, special)
+    decoded = tokenizer.decode(content) if content else ""
+    if decoded.strip().upper() != answer.strip().upper():
+        raise ScoringError(
+            f"Boundary continuation for {answer!r} decodes to {decoded!r} "
+            f"from token ids {content}."
+        )
+    return content, decoded
+
+
+def verify_answer_strings(tokenizer: Any, prompts: list[dict]) -> dict:
+    """Check both display orders and every answer string before scoring."""
+    if not prompts:
+        raise ScoringError("no prompts to verify")
+    orders = {p["option_order"] for p in prompts}
+    missing = {"buy_wait", "wait_buy"} - orders
+    if missing:
+        raise ScoringError(
+            "both display orders are required to verify answer strings; "
+            f"missing {sorted(missing)}"
+        )
+    verified: dict[tuple[str, str], dict] = {}
+    for pr in prompts:
+        fmt = pr.get("response_format")
+        order = pr["option_order"]
+        if fmt == "letter":
+            assert_option_order_text(order, pr["user_message"])
+        elif fmt == "word":
+            assert_word_order_text(order, pr["user_message"])
+        else:
+            raise ScoringError(f"prompt {pr.get('prompt_id')} has no response format")
+        messages = [
+            {"role": "system", "content": pr["system_message"]},
+            {"role": "user", "content": pr["user_message"]},
+        ]
+        surfaces = response_surfaces(pr)
+        for surface, _action in surfaces:
+            ids, decoded = boundary_answer_tokens(tokenizer, messages, surface)
+            if fmt == "letter" and len(ids) != 1:
+                raise ScoringError(
+                    f"Letter {surface!r} is not a single token at the assistant boundary "
+                    f"(token ids {ids}, decoded {decoded!r})."
+                )
+            key = (fmt, surface)
+            record = {"prompt_id": pr["prompt_id"], "token_ids": ids, "decoded": decoded}
+            previous = verified.get(key)
+            if previous is None:
+                verified[key] = record
+                continue
+            if previous["token_ids"] != ids:
+                raise ScoringError(
+                    f"{fmt} answer {surface!r} is not a stable token sequence: "
+                    f"{previous['prompt_id']} has {previous['token_ids']}, "
+                    f"{pr['prompt_id']} has {ids}"
+                )
+    return {f"{fmt}:{surface}": record for (fmt, surface), record in verified.items()}
+
+
 def _content_tokens(token_ids: list[int], special_ids: set[int]) -> list[int]:
     content: list[int] = []
     for tid in token_ids:

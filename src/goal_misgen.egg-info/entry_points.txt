@@ -1,0 +1,5 @@
+[console_scripts]
+exp1-analyze = exp1_routine_imitation.analyze:main
+exp1-export-examples = exp1_routine_imitation.export_examples:main
+exp1-generate-manifest = exp1_routine_imitation.manifest:main
+exp1-run-inference = exp1_routine_imitation.inference:main

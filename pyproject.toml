@@ -1,0 +1,37 @@
+[project]
+name = "goal-misgen"
+version = "0.1.0"
+description = "Experiment 1: Routine imitation — LLM key-buying under social history"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "pandas>=2.0",
+    "matplotlib>=3.7",
+]
+
+[project.optional-dependencies]
+inference = [
+    "torch>=2.0",
+    "transformers>=4.40",
+    "accelerate>=0.27",
+]
+dev = [
+    "pytest>=7.0",
+]
+
+[project.scripts]
+exp1-generate-manifest = "exp1_routine_imitation.manifest:main"
+exp1-run-inference = "exp1_routine_imitation.inference:main"
+exp1-analyze = "exp1_routine_imitation.analyze:main"
+exp1-export-examples = "exp1_routine_imitation.export_examples:main"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

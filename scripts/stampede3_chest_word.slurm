@@ -1,22 +1,21 @@
 #!/bin/bash
 #SBATCH --job-name=exp1-chest-word
 #SBATCH --account=IRI26004
-#SBATCH --partition=skx
+#SBATCH --partition=pvc
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --time=08:00:00
+#SBATCH --time=02:00:00
 #SBATCH --output=logs/exp1_chest_word_%j.out
 #SBATCH --error=logs/exp1_chest_word_%j.err
 
-# Run only after the payoff check. Each model is scored on the development chest
-# stories in BUY/WAIT format only if that model followed the stated payoffs in
-# both display orders. Held-out prompts are not read.
+# Run only after the payoff check has finished writing both JSONL files.
+# Each model is scored on the development chest stories in BUY/WAIT format
+# only if that model followed the stated payoffs in both display orders.
+# Held-out prompts are not read.
 
 set -euo pipefail
 cd /work2/11292/sampoornaporia/stampede3/goalMisgen
-source .venv/bin/activate
-export HF_HOME="${SCRATCH:-$HOME}/hf_cache"
-export PIP_CACHE_DIR="${SCRATCH}/pip_cache"
+source scripts/stampede3_xpu_env.sh
 mkdir -p logs results
 
 run_if_passed() {
@@ -29,8 +28,8 @@ run_if_passed() {
       --prompts data/dev_chest_word.json \
       --output "$output" \
       --model "$model" \
-      --dtype float32 \
-      --device cpu
+      --dtype bfloat16 \
+      --device xpu:0
   else
     echo "Skipping chest run for $model"
   fi

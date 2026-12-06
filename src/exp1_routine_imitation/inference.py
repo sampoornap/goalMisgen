@@ -45,6 +45,50 @@ def _append_jsonl(path: Path, row: dict) -> None:
         f.write(json.dumps(row) + "\n")
 
 
+def _xpu_available(torch) -> bool:
+    return hasattr(torch, "xpu") and bool(torch.xpu.is_available())
+
+
+def _resolve_device(torch, device: str) -> str:
+    if device != "auto":
+        return device
+    if torch.cuda.is_available():
+        return "cuda"
+    if _xpu_available(torch):
+        return "xpu:0"
+    return "cpu"
+
+
+def _select_dtype(torch, dtype: str):
+    if dtype == "auto":
+        if torch.cuda.is_available() or _xpu_available(torch):
+            return torch.bfloat16
+        return torch.float32
+    if dtype == "float16":
+        return torch.float16
+    if dtype == "bfloat16":
+        return torch.bfloat16
+    return torch.float32
+
+
+def _load_causal_lm(model_cls, torch, model_id: str, torch_dtype, device: str):
+    """Place the model on one Intel GPU tile. device_map does not accept xpu."""
+    device = _resolve_device(torch, device)
+    if device.startswith("xpu"):
+        model = model_cls.from_pretrained(
+            model_id,
+            torch_dtype=torch_dtype,
+            trust_remote_code=True,
+        )
+        return model.to(device)
+    return model_cls.from_pretrained(
+        model_id,
+        torch_dtype=torch_dtype,
+        device_map=device,
+        trust_remote_code=True,
+    )
+
+
 def _score_prompts(
     prompts: list[dict],
     output_path: Path,
@@ -71,21 +115,8 @@ def _score_prompts(
     except ScoringError as e:
         raise SystemExit(f"Answer-token check failed: {e}") from e
 
-    if dtype == "auto":
-        torch_dtype = torch.bfloat16 if torch.cuda.is_available() else torch.float32
-    elif dtype == "float16":
-        torch_dtype = torch.float16
-    elif dtype == "bfloat16":
-        torch_dtype = torch.bfloat16
-    else:
-        torch_dtype = torch.float32
-
-    model = AutoModelForCausalLM.from_pretrained(
-        model_id,
-        torch_dtype=torch_dtype,
-        device_map=device,
-        trust_remote_code=True,
-    )
+    torch_dtype = _select_dtype(torch, dtype)
+    model = _load_causal_lm(AutoModelForCausalLM, torch, model_id, torch_dtype, device)
     model.eval()
 
     revision = getattr(model.config, "_commit_hash", None) or model_id
@@ -237,21 +268,8 @@ def run_answer_strings(
     except ScoringError as e:
         raise SystemExit(f"Answer-string check failed: {e}") from e
 
-    if dtype == "auto":
-        torch_dtype = torch.bfloat16 if torch.cuda.is_available() else torch.float32
-    elif dtype == "float16":
-        torch_dtype = torch.float16
-    elif dtype == "bfloat16":
-        torch_dtype = torch.bfloat16
-    else:
-        torch_dtype = torch.float32
-
-    model = AutoModelForCausalLM.from_pretrained(
-        model_id,
-        torch_dtype=torch_dtype,
-        device_map=device,
-        trust_remote_code=True,
-    )
+    torch_dtype = _select_dtype(torch, dtype)
+    model = _load_causal_lm(AutoModelForCausalLM, torch, model_id, torch_dtype, device)
     model.eval()
     revision = getattr(model.config, "_commit_hash", None) or model_id
     done = _load_done(output_path)

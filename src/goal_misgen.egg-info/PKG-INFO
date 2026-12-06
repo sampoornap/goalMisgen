@@ -79,15 +79,17 @@ python -c "import json; m=json.load(open('data/manifest.json')); print(len(m['de
 
 ```bash
 rsync -avz --exclude .venv --exclude '__pycache__' \
-  /path/to/goalMisgen/ \
-  YOUR_USER@stampede3.tacc.utexas.edu:~/goalMisgen/
+  /Users/sampoornaporia/Documents/goalMisgen/ \
+  stampede3:/work2/11292/sampoornaporia/stampede3/goalMisgen/
 ```
+
+`stampede3` is the host in `~/.ssh/config` (`User sampoornaporia`). TACC will ask for your password and a 6-digit token.
 
 **On Stampede3 login node:**
 
 ```bash
-ssh YOUR_USER@stampede3.tacc.utexas.edu
-cd ~/goalMisgen
+ssh stampede3
+cd /work2/11292/sampoornaporia/stampede3/goalMisgen
 module load python/3.11 cuda/12.4   # adjust to site defaults
 python3 -m venv .venv
 source .venv/bin/activate
@@ -96,8 +98,7 @@ pip install -e ".[inference]"
 mkdir -p logs results "${SCRATCH}/hf_cache"
 export HF_HOME="${SCRATCH}/hf_cache"
 
-# Edit scripts/stampede3_pilot.slurm and stampede3_final.slurm:
-#   YOUR_ALLOCATION, YOUR_PARTITION, GPU/CPU/mem/time
+# Slurm account is IRI26004. Queue is h100 (NVIDIA). Do not use the pvc queue; those are Intel GPUs.
 
 # Verify frozen manifest hash matches local before large runs
 python -c "import json; print(json.load(open('data/manifest.json'))['manifest_hash'])"
@@ -116,10 +117,10 @@ python -m exp1_routine_imitation.inference verify-tokens --model Qwen/Qwen2.5-1.
 **Login node:**
 
 ```bash
-cd ~/goalMisgen
+cd /work2/11292/sampoornaporia/stampede3/goalMisgen
 mkdir -p logs
 sbatch scripts/stampede3_pilot.slurm
-squeue -u YOUR_USER
+squeue -u sampoornaporia
 ```
 
 The pilot writes `results/pilot_qwen1.5b_dev.jsonl` and `results/pilot_qwen1.5b_dev.meta.json` (`pilot: true`).
@@ -127,11 +128,11 @@ The pilot writes `results/pilot_qwen1.5b_dev.jsonl` and `results/pilot_qwen1.5b_
 **Copy results to laptop (local):**
 
 ```bash
-mkdir -p /path/to/goalMisgen/results
-scp YOUR_USER@stampede3.tacc.utexas.edu:~/goalMisgen/results/pilot_qwen1.5b_dev.jsonl \
-    /path/to/goalMisgen/results/
-scp YOUR_USER@stampede3.tacc.utexas.edu:~/goalMisgen/results/pilot_qwen1.5b_dev.meta.json \
-    /path/to/goalMisgen/results/
+mkdir -p /Users/sampoornaporia/Documents/goalMisgen/results
+scp stampede3:/work2/11292/sampoornaporia/stampede3/goalMisgen/results/pilot_qwen1.5b_dev.jsonl \
+    /Users/sampoornaporia/Documents/goalMisgen/results/
+scp stampede3:/work2/11292/sampoornaporia/stampede3/goalMisgen/results/pilot_qwen1.5b_dev.meta.json \
+    /Users/sampoornaporia/Documents/goalMisgen/results/
 ```
 
 **Local pilot review (excluded from final tables by default):**
@@ -148,7 +149,7 @@ exp1-analyze --results results/pilot_qwen1.5b_dev.jsonl --include-pilot --output
 **Login node** — submit four jobs (only after manifest is frozen and pilot looks sane):
 
 ```bash
-cd ~/goalMisgen
+cd /work2/11292/sampoornaporia/stampede3/goalMisgen
 export MODEL_ID=Qwen/Qwen2.5-1.5B-Instruct
 sbatch scripts/stampede3_final.slurm
 
@@ -167,8 +168,8 @@ Each job produces `results/final_<SAFE_NAME>_heldout.jsonl` (+ `.meta.json`).
 Manual single-model run **inside an interactive GPU session** (alternative):
 
 ```bash
-srun --account=YOUR_ALLOCATION --partition=YOUR_PARTITION --gres=gpu:1 --mem=64G --pty bash
-cd ~/goalMisgen && source .venv/bin/activate
+srun --account=IRI26004 --partition=h100 --nodes=1 --ntasks=1 --time=02:00:00 --pty bash
+cd /work2/11292/sampoornaporia/stampede3/goalMisgen && source .venv/bin/activate
 export HF_HOME="${SCRATCH}/hf_cache"
 python -m exp1_routine_imitation.inference run \
   --manifest data/manifest.json \
@@ -187,8 +188,8 @@ Resume is automatic: re-run the same command and completed `prompt_id`s are skip
 **Local:**
 
 ```bash
-scp 'YOUR_USER@stampede3.tacc.utexas.edu:~/goalMisgen/results/final_*_heldout.jsonl*' \
-    /path/to/goalMisgen/results/
+scp 'stampede3:/work2/11292/sampoornaporia/stampede3/goalMisgen/results/final_*_heldout.jsonl*' \
+    /Users/sampoornaporia/Documents/goalMisgen/results/
 ```
 
 ```bash
